@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dotnet:*)",
+      "Bash(powershell -Command \"$dll = [System.Reflection.Assembly]::LoadFile\\('C:/Users/acs/.nuget/packages/jellyfin.controller/10.11.5/lib/net9.0/MediaBrowser.Controller.dll'\\); $iface = $dll.GetType\\('MediaBrowser.Controller.Plugins.IPluginServiceRegistrator'\\); if \\($iface\\) { $iface.GetMethods\\(\\) | Select-Object -ExpandProperty Name } else { 'Interface not found' }\")",
+      "Bash(powershell -Command \"$dll = [System.Reflection.Assembly]::LoadFile\\('C:/Users/acs/.nuget/packages/jellyfin.controller/10.11.5/lib/net9.0/MediaBrowser.Controller.dll'\\); $dll.GetTypes\\(\\) | Where-Object { $_.Name -like '*Startup*' -or $_.Name -like '*Application*' } | Select-Object -ExpandProperty FullName | Sort-Object\")",
+      "Bash(powershell -Command \"Add-Type -Path 'C:\\\\Users\\\\acs\\\\.nuget\\\\packages\\\\jellyfin.controller\\\\10.11.5\\\\lib\\\\net9.0\\\\MediaBrowser.Controller.dll'; [System.AppDomain]::CurrentDomain.GetAssemblies\\(\\) | Where-Object { \\\\$_.GetName\\(\\).Name -eq 'MediaBrowser.Controller' } | ForEach-Object { \\\\$_.GetTypes\\(\\) | Where-Object { \\\\$_.IsInterface -and \\\\$_.Name -like '*Image*' } | Select-Object FullName }\")",
+      "Bash(powershell -Command \"\n\\\\$dll = 'C:\\\\Users\\\\acs\\\\.nuget\\\\packages\\\\jellyfin.controller\\\\10.11.5\\\\lib\\\\net9.0\\\\MediaBrowser.Controller.dll'\n\\\\$asm = [System.Reflection.Assembly]::LoadFrom\\(\\\\$dll\\)\n\\\\$asm.GetTypes\\(\\) | Where-Object { \\\\$_.IsInterface -and \\\\$_.Name -match 'Image' } | Select-Object -ExpandProperty FullName\n\")",
+      "mcp__plugin_github_github__get_file_contents",
+      "Bash(GH_TOKEN=$PERSONAL_GH gh api user --jq '.login')",
+      "Read(//c/Program Files/GitHub CLI/**)",
+      "Read(//d/Storage On D/Personal/Jellyfin stuff/jellyfin-plugin-spoilerguard/Jellyfin.Plugin.SpoilerGuard/$LOCALAPPDATA/GitHub CLI/**)",
+      "Read(//c//**)",
+      "Bash(ls /c/Users/acs/AppData/Local/GitHubDesktop/app-*/resources/app/cli/gh.exe)",
+      "Bash(curl -s -H \"Authorization: Bearer $PERSONAL_GH\" https://api.github.com/user)",
+      "Bash(python3 -c \"import sys,json; d=json.load\\(sys.stdin\\); print\\(d.get\\(''''login''''\\), d.get\\(''''email''''\\)\\)\")",
+      "Bash(curl -s -X POST -H \"Authorization: Bearer $PERSONAL_GH\" -H \"Accept: application/vnd.github+json\" https://api.github.com/repos/jellyfin/jellyfin-plugin-template/forks -d '{\"\"\"\"default_branch_only\"\"\"\": true}')",
+      "Bash(python3 -c \"import uuid; print\\(str\\(uuid.uuid4\\(\\)\\).upper\\(\\)\\)\")"
+    ]
+  }
+}

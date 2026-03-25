@@ -1,0 +1,235 @@
+<div id="SpoilerGuardConfigPage"
+     data-role="page"
+     class="page type-interior pluginConfigurationPage"
+     data-require="emby-input,emby-button,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+
+            <div class="verticalSection">
+                <div class="sectionTitleContainer">
+                    <h2 class="sectionTitle">SpoilerGuard</h2>
+                </div>
+                <p>Select which series should have spoiler protection. Thumbnails for <strong>unwatched episodes</strong> will be replaced with a SPOILER placeholder.</p>
+            </div>
+
+            <div id="sgStatus" style="display:none; padding:0.75em 1em; border-radius:6px; margin-bottom:1em;"></div>
+
+            <!-- Global settings -->
+            <div class="verticalSection">
+                <h3 class="sectionTitle">Global Settings</h3>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input type="checkbox" id="autoProtectNewSeries" is="emby-checkbox" />
+                        <span>Auto-protect new series</span>
+                    </label>
+                    <div class="fieldDescription">When on, any series added to your library in future will automatically be protected — no need to come back and enable it manually.</div>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input type="checkbox" id="blurInsteadOfHide" is="emby-checkbox" />
+                        <span>Blur thumbnails instead of replacing</span>
+                    </label>
+                    <div class="fieldDescription">Shows a blurred version rather than a solid SPOILER image.</div>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input type="checkbox" id="protectUnauth" is="emby-checkbox" />
+                        <span>Protect unauthenticated requests</span>
+                    </label>
+                    <div class="fieldDescription">Also hide thumbnails when no user is identified. Leave off if unsure.</div>
+                </div>
+
+                <div>
+                    <button id="saveConfigBtn" is="emby-button" type="button" class="raised button-submit block">
+                        Save Settings
+                    </button>
+                </div>
+            </div>
+
+            <!-- Series list -->
+            <div class="verticalSection">
+                <h3 class="sectionTitle">Series Protection</h3>
+                <div style="display:flex; gap:0.5em; margin-bottom:0.75em;">
+                    <button id="sgSelectAll" is="emby-button" type="button" class="raised">Select All</button>
+                    <button id="sgDeselectAll" is="emby-button" type="button" class="raised">Deselect All</button>
+                </div>
+                <div class="inputContainer">
+                    <input type="search" id="sgSearchInput" is="emby-input" placeholder="Search series..." />
+                </div>
+                <div id="sgSeriesList" style="margin-top:1em;">
+                    <p>Loading series...</p>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <style>
+        .sg-series-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:0.75em; margin-top:0.5em; }
+        .sg-series-card { background:rgba(255,255,255,0.05); border-radius:8px; padding:0.75em 1em; display:flex; align-items:center; justify-content:space-between; }
+        .sg-series-card:hover { background:rgba(255,255,255,0.09); }
+        .sg-series-name { font-size:0.95em; font-weight:500; flex:1; margin-right:0.5em; }
+        .sg-switch { position:relative; display:inline-block; width:46px; height:26px; flex-shrink:0; }
+        .sg-switch input { opacity:0; width:0; height:0; }
+        .sg-slider { position:absolute; cursor:pointer; inset:0; background-color:#555; border-radius:26px; transition:background-color 0.2s; }
+        .sg-slider:before { content:""; position:absolute; height:20px; width:20px; left:3px; bottom:3px; background-color:white; border-radius:50%; transition:transform 0.2s; }
+        .sg-switch input:checked + .sg-slider { background-color:#00b4d8; }
+        .sg-switch input:checked + .sg-slider:before { transform:translateX(20px); }
+        .sg-status-success { background:rgba(0,200,100,0.15); color:#4cffab; }
+        .sg-status-error { background:rgba(255,60,60,0.15); color:#ff6b6b; }
+    </style>
+
+    <script type="text/javascript">
+        var sgAllSeries = [];
+
+        var sgPage = document.querySelector('#SpoilerGuardConfigPage');
+
+        function sgOnShow() {
+            loadConfig();
+            loadSeries();
+            document.getElementById('saveConfigBtn').addEventListener('click', saveConfig);
+            document.getElementById('sgSelectAll').addEventListener('click', selectAll);
+            document.getElementById('sgDeselectAll').addEventListener('click', deselectAll);
+            var searchTimeout;
+            document.getElementById('sgSearchInput').addEventListener('input', function (e) {
+                clearTimeout(searchTimeout);
+                searchTimeout = setTimeout(function () { renderSeries(e.target.value); }, 300);
+            });
+        }
+
+        if (sgPage) {
+            sgPage.addEventListener('pageshow', sgOnShow);
+            sgPage.addEventListener('viewshow', sgOnShow);
+        }
+
+        function showStatus(msg, type) {
+            var el = document.getElementById('sgStatus');
+            if (!el) return;
+            el.textContent = msg;
+            el.style.display = 'block';
+            el.className = type === 'success' ? 'sg-status-success' : 'sg-status-error';
+            setTimeout(function () { el.style.display = 'none'; }, 3000);
+        }
+
+        function apiFetch(path, opts) {
+            return fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts))
+                .then(function (res) {
+                    if (!res.ok) return res.text().then(function (t) { throw new Error(t); });
+                    return res.status === 204 ? null : res.json();
+                });
+        }
+
+        function loadConfig() {
+            apiFetch('/SpoilerGuard/Config')
+                .then(function (cfg) {
+                    var auto = document.getElementById('autoProtectNewSeries');
+                    var blur = document.getElementById('blurInsteadOfHide');
+                    var auth = document.getElementById('protectUnauth');
+                    if (auto) auto.checked = cfg.autoProtectNewSeries || cfg.AutoProtectNewSeries || false;
+                    if (blur) blur.checked = cfg.blurInsteadOfHide || cfg.BlurInsteadOfHide || false;
+                    if (auth) auth.checked = cfg.protectUnauthenticatedRequests || cfg.ProtectUnauthenticatedRequests || false;
+                })
+                .catch(function (e) { showStatus('Could not load config: ' + e.message, 'error'); });
+        }
+
+        function loadSeries() {
+            apiFetch('/SpoilerGuard/Series')
+                .then(function (series) {
+                    sgAllSeries = series || [];
+                    renderSeries('');
+                })
+                .catch(function (e) {
+                    var c = document.getElementById('sgSeriesList');
+                    if (c) c.innerHTML = '<p style="color:#ff6b6b;">Could not load series: ' + (e.message || 'unknown error') + '</p>';
+                });
+        }
+
+        function renderSeries(filter) {
+            var container = document.getElementById('sgSeriesList');
+            if (!container) return;
+            var filtered = filter
+                ? sgAllSeries.filter(function (s) { return (s.name || s.Name || '').toLowerCase().indexOf(filter.toLowerCase()) !== -1; })
+                : sgAllSeries;
+            if (filtered.length === 0) {
+                container.innerHTML = '<p>' + (filter ? 'No series match your search.' : 'No TV series found in your library.') + '</p>';
+                return;
+            }
+            var html = '<div class="sg-series-grid">';
+            filtered.forEach(function (s) {
+                var name = s.name || s.Name || '';
+                var id = s.seriesId || s.SeriesId || '';
+                var prot = s.isProtected || s.IsProtected || false;
+                html += '<div class="sg-series-card">'
+                    + '<span class="sg-series-name">' + escapeHtml(name) + '</span>'
+                    + '<label class="sg-switch" title="Toggle spoiler protection">'
+                    + '<input type="checkbox" ' + (prot ? 'checked' : '') + ' data-series-id="' + id + '" data-series-name="' + escapeHtml(name) + '" onchange="toggleSeries(this)" />'
+                    + '<span class="sg-slider"></span>'
+                    + '</label>'
+                    + '</div>';
+            });
+            html += '</div>';
+            container.innerHTML = html;
+        }
+
+        function toggleSeries(checkbox) {
+            var seriesId = checkbox.getAttribute('data-series-id');
+            var protect = checkbox.checked;
+            // Update local cache so Select All / Deselect All stays in sync
+            sgAllSeries.forEach(function (s) {
+                if ((s.seriesId || s.SeriesId) === seriesId) {
+                    s.isProtected = protect;
+                    s.IsProtected = protect;
+                }
+            });
+            apiFetch('/SpoilerGuard/Series/' + seriesId, {
+                method: 'POST',
+                body: JSON.stringify({ protect: protect })
+            })
+                .then(function () { showStatus(protect ? 'Protection enabled.' : 'Protection disabled.', 'success'); })
+                .catch(function (e) {
+                    checkbox.checked = !protect;
+                    showStatus('Failed to update: ' + e.message, 'error');
+                });
+        }
+
+        function selectAll() {
+            var checkboxes = document.querySelectorAll('#sgSeriesList input[type=checkbox]');
+            checkboxes.forEach(function (cb) {
+                if (!cb.checked) {
+                    cb.checked = true;
+                    toggleSeries(cb);
+                }
+            });
+        }
+
+        function deselectAll() {
+            var checkboxes = document.querySelectorAll('#sgSeriesList input[type=checkbox]');
+            checkboxes.forEach(function (cb) {
+                if (cb.checked) {
+                    cb.checked = false;
+                    toggleSeries(cb);
+                }
+            });
+        }
+
+        function saveConfig() {
+            apiFetch('/SpoilerGuard/Config', {
+                method: 'POST',
+                body: JSON.stringify({
+                    autoProtectNewSeries: document.getElementById('autoProtectNewSeries').checked,
+                    blurInsteadOfHide: document.getElementById('blurInsteadOfHide').checked,
+                    protectUnauthenticatedRequests: document.getElementById('protectUnauth').checked
+                })
+            })
+                .then(function () { showStatus('Settings saved.', 'success'); })
+                .catch(function (e) { showStatus('Failed to save: ' + e.message, 'error'); });
+        }
+
+        function escapeHtml(s) {
+            return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+    </script>
+</div>
