@@ -1,9 +1,12 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Net;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
+using MediaBrowser.Controller.Session;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
@@ -24,18 +27,24 @@ public class SpoilerImageFilter : IAsyncActionFilter
 {
     private readonly ILibraryManager _libraryManager;
     private readonly IUserDataManager _userDataManager;
+    private readonly IUserManager _userManager;
     private readonly IAuthorizationContext _authContext;
+    private readonly ISessionManager _sessionManager;
     private readonly ILogger<SpoilerImageFilter> _logger;
 
     public SpoilerImageFilter(
         ILibraryManager libraryManager,
         IUserDataManager userDataManager,
+        IUserManager userManager,
         IAuthorizationContext authContext,
+        ISessionManager sessionManager,
         ILogger<SpoilerImageFilter> logger)
     {
         _libraryManager = libraryManager;
         _userDataManager = userDataManager;
+        _userManager = userManager;
         _authContext = authContext;
+        _sessionManager = sessionManager;
         _logger = logger;
     }
 
@@ -86,15 +95,50 @@ public class SpoilerImageFilter : IAsyncActionFilter
         bool hasUser = false;
         try
         {
+            // Primary auth: token from Authorization header or ?ApiKey query param
             var auth = await _authContext.GetAuthorizationInfo(context.HttpContext.Request).ConfigureAwait(false);
             var user = auth?.User;
+
+            // Fallback: match request IP against active Jellyfin sessions.
+            // Image requests carry no auth token (browser <img> tags), so we identify
+            // the viewer by finding the session with a matching remote IP.
+            // Works reliably on a home server where one person uses one IP at a time.
+            if (user is null)
+            {
+                var remoteIp = context.HttpContext.Connection.RemoteIpAddress;
+                if (remoteIp is not null)
+                {
+                    // Normalise IPv4-mapped IPv6 (::ffff:x.x.x.x) to plain IPv4
+                    if (remoteIp.IsIPv4MappedToIPv6)
+                    {
+                        remoteIp = remoteIp.MapToIPv4();
+                    }
+
+                    var remoteIpStr = remoteIp.ToString();
+                    var matchingSessions = _sessionManager.Sessions
+                        .Where(s => s.UserId != Guid.Empty && MatchesIp(s.RemoteEndPoint, remoteIpStr))
+                        .DistinctBy(s => s.UserId)
+                        .ToList();
+
+                    if (matchingSessions.Count == 1)
+                    {
+                        user = _userManager.GetUserById(matchingSessions[0].UserId);
+                        _logger.LogDebug("[SPOILERGUARD] Identified user {UserId} via session IP {IP}", matchingSessions[0].UserId, remoteIpStr);
+                    }
+                    else if (matchingSessions.Count > 1)
+                    {
+                        _logger.LogDebug("[SPOILERGUARD] Multiple sessions from {IP}, cannot identify user", remoteIpStr);
+                    }
+                }
+            }
+
             if (user is not null)
             {
                 hasUser = true;
                 var userData = _userDataManager.GetUserData(user, episode);
                 if (userData.Played)
                 {
-                    _logger.LogInformation("[SPOILERGUARD] Filter: {Episode} already watched by user {UserId}, showing real thumbnail", episode.Name, user.Id);
+                    _logger.LogInformation("[SPOILERGUARD] {Episode} already watched by {UserId}, showing real thumbnail", episode.Name, user.Id);
                     await next().ConfigureAwait(false);
                     return;
                 }
@@ -102,7 +146,7 @@ public class SpoilerImageFilter : IAsyncActionFilter
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[SPOILERGUARD] Filter: auth check failed");
+            _logger.LogWarning(ex, "[SPOILERGUARD] Filter: auth/session check failed");
         }
 
         if (!hasUser && !config.ProtectUnauthenticatedRequests)
@@ -120,6 +164,25 @@ public class SpoilerImageFilter : IAsyncActionFilter
             EnableRangeProcessing = false
         };
         context.HttpContext.Response.Headers["Cache-Control"] = "no-store";
+    }
+
+    /// <summary>
+    /// Returns true if a session's RemoteEndPoint matches the given IP string.
+    /// RemoteEndPoint may be "ip" or "ip:port".
+    /// </summary>
+    private static bool MatchesIp(string? remoteEndPoint, string ip)
+    {
+        if (string.IsNullOrEmpty(remoteEndPoint))
+        {
+            return false;
+        }
+
+        // Strip port if present
+        var endpointIp = remoteEndPoint.Contains(":", StringComparison.Ordinal) && !remoteEndPoint.StartsWith("[", StringComparison.Ordinal)
+            ? remoteEndPoint.Split(':')[0]
+            : remoteEndPoint;
+
+        return string.Equals(endpointIp, ip, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<byte[]> GenerateSpoilerImageAsync()
