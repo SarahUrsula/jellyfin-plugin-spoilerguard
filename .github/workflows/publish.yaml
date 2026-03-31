@@ -1,18 +1,100 @@
-name: '🚀 Publish Plugin'
+name: '🚀 Release Plugin'
 
 on:
-  release:
-    types:
-      - released
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0)'
+        required: true
+        type: string
+      changelog:
+        description: 'Changelog entry for this release'
+        required: false
+        default: 'See release notes on GitHub.'
+        type: string
 
 jobs:
-  call:
-    uses: jellyfin/jellyfin-meta-plugins/.github/workflows/publish.yaml@master
-    with:
-      version: ${{ github.event.release.tag_name }}
-      is-unstable: ${{ github.event.release.prerelease }}
-    secrets:
-      deploy-host: ${{ secrets.DEPLOY_HOST }}
-      deploy-user: ${{ secrets.DEPLOY_USER }}
-      deploy-key: ${{ secrets.DEPLOY_KEY }}
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Build plugin
+        run: |
+          dotnet publish Jellyfin.Plugin.SpoilerGuard/Jellyfin.Plugin.SpoilerGuard.csproj \
+            -c Release -o build/
+
+      - name: Package
+        run: |
+          VERSION="${{ inputs.version }}"
+          # Normalise to 4-part version
+          IFS='.' read -ra PARTS <<< "$VERSION"
+          while [ ${#PARTS[@]} -lt 4 ]; do PARTS+=("0"); done
+          FULL_VERSION="${PARTS[0]}.${PARTS[1]}.${PARTS[2]}.${PARTS[3]}"
+          echo "FULL_VERSION=$FULL_VERSION" >> $GITHUB_ENV
+          ZIP_NAME="Jellyfin.Plugin.SpoilerGuard_${FULL_VERSION}.zip"
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+          cd build
+          zip ../$ZIP_NAME *.dll
+          cd ..
+
+      - name: Compute MD5
+        id: checksum
+        run: |
+          echo "md5=$(md5sum ${{ env.ZIP_NAME }} | awk '{print $1}')" >> $GITHUB_OUTPUT
+
+      - name: Update manifest.json
+        run: |
+          python3 << 'PYEOF'
+          import json, os
+          from datetime import datetime, timezone
+
+          version     = os.environ["FULL_VERSION"]
+          checksum    = "${{ steps.checksum.outputs.md5 }}"
+          changelog   = "${{ inputs.changelog }}"
+          repo        = "${{ github.repository }}"
+          tag         = f"v{version}"
+          zip_name    = os.environ["ZIP_NAME"]
+          source_url  = f"https://github.com/{repo}/releases/download/{tag}/{zip_name}"
+          timestamp   = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+
+          with open("manifest.json") as f:
+              manifest = json.load(f)
+
+          new_version = {
+              "version":    version,
+              "changelog":  changelog,
+              "targetAbi":  "10.11.0.0",
+              "sourceUrl":  source_url,
+              "checksum":   checksum,
+              "timestamp":  timestamp,
+          }
+
+          manifest[0]["versions"].insert(0, new_version)
+
+          with open("manifest.json", "w") as f:
+              json.dump(manifest, f, indent=2)
+          PYEOF
+
+      - name: Commit updated manifest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "Release v${{ env.FULL_VERSION }}"
+          git push
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.FULL_VERSION }}
+          name: v${{ env.FULL_VERSION }}
+          files: ${{ env.ZIP_NAME }}
+          generate_release_notes: true
